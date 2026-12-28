@@ -2,11 +2,12 @@ import asyncio, csv, io, json, os, re, secrets, subprocess, hashlib
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 from decimal import Decimal
 
 import pdfplumber
 from fastapi import FastAPI, Request, Form, UploadFile, File, HTTPException, BackgroundTasks
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from passlib.hash import bcrypt
 from sqlalchemy import create_engine, ForeignKey, Integer, String, Date, DateTime, Numeric, UniqueConstraint, select, func, text
@@ -146,9 +147,10 @@ def event(db,p,day,kind,code,details):
 
 VALID_OID=re.compile(r'^\.?\d+(?:\.\d+)+$')
 def logged(request): return request.session.get('user')
+class LoginRequired(Exception): pass
 def authorize(request, admin=False):
     u=logged(request)
-    if not u: raise HTTPException(401,'Faça login')
+    if not u: raise LoginRequired()
     if admin and u['role']!='admin': raise HTTPException(403,'Somente administrador')
     return u
 def csrf(request, token):
@@ -157,6 +159,10 @@ def page(request,name,**kwargs):
     if 'csrf' not in request.session:request.session['csrf']=secrets.token_urlsafe(24)
     return templates.TemplateResponse(request,name,{'user':logged(request),'csrf':request.session['csrf'],**kwargs})
 def redirect(path):return RedirectResponse(path,status_code=303)
+def safe_next(path):
+    # Only paths inside this app: '//host' and '/\\host' would send the browser to another site.
+    if not path.startswith('/') or path.startswith('//') or '\\' in path or not path.isprintable():return '/'
+    return '/' if path.split('?')[0] in ('/login','/logout') else path
 def seed():
     Base.metadata.create_all(engine)
     # Idempotent additions for databases created by the first release.
@@ -429,18 +435,29 @@ app.add_middleware(SessionMiddleware,secret_key=os.environ['SESSION_SECRET'],sam
 templates=Jinja2Templates(directory=str(ROOT/'app/templates'))
 @app.get('/health')
 def health():return {'ok':True}
+@app.exception_handler(LoginRequired)
+def login_required(request:Request,exc:LoginRequired):
+    # Browsers go to the login page; scripts still get a 401.
+    if 'text/html' not in request.headers.get('accept',''):return JSONResponse({'detail':'Faça login'},status_code=401)
+    target=request.url.path+('?'+request.url.query if request.url.query else '')
+    if request.method!='GET' or safe_next(target)=='/':return redirect('/login')
+    return redirect('/login?'+urlencode({'next':target}))
 @app.get('/login',response_class=HTMLResponse)
-def login_page(request:Request):return page(request,'login.html')
+def login_page(request:Request,next:str='/'):return page(request,'login.html',next=safe_next(next))
 @app.post('/login')
-def login(request:Request,username:str=Form(),password:str=Form(),token:str=Form()):
-    csrf(request,token)
+def login(request:Request,username:str=Form(),password:str=Form(),token:str=Form(),next:str=Form('/')):
+    next=safe_next(next)
+    try:csrf(request,token)
+    except HTTPException:return page(request,'login.html',error='A página expirou. Entre novamente.',next=next,username=username)
     with Session(engine) as db:
         u=db.scalar(select(User).where(User.username==username))
-        if not u or not bcrypt.verify(password,u.password_hash):return page(request,'login.html',error='Credenciais inválidas')
+        if not u or not bcrypt.verify(password,u.password_hash):return page(request,'login.html',error='Usuário ou senha incorretos',next=next,username=username)
         request.session.clear();request.session['user']={'name':u.username,'role':u.role};request.session['csrf']=secrets.token_urlsafe(24)
-    return redirect('/')
+    return redirect(next)
 @app.post('/logout')
-def logout(request:Request,token:str=Form()):csrf(request,token);request.session.clear();return redirect('/login')
+def logout(request:Request,token:str=Form()):
+    if logged(request):csrf(request,token);request.session.clear()
+    return redirect('/login')
 def series(db, start, end, printer_id=None, group=None):
     q=select(Reading,Printer).join(Printer).where(Reading.day<=end)
     if printer_id:q=q.where(Printer.id==printer_id)
