@@ -7,7 +7,7 @@ Aplicação local em FastAPI, PostgreSQL e Docker Compose para registrar contado
 1. Copie `.env.example` para `.env` e gere segredos longos e diferentes para `POSTGRES_PASSWORD`, `SESSION_SECRET`, `ADMIN_PASSWORD` e `VIEWER_PASSWORD` (`openssl rand -hex 32`). Nunca envie `.env` ao Git.
 2. Dentro da pasta do repositório, execute `docker compose up -d --build`.
 3. Consulte `docker compose ps` e `curl http://127.0.0.1:8000/health`. O bind padrão aceita apenas conexões locais. Para acesso de rede, configure `BIND_ADDRESS` e proteja a aplicação com HTTPS e regras de firewall.
-4. Entre com `admin` ou `consulta` usando a senha correspondente do `.env`. As contas são criadas na primeira inicialização; alterar as variáveis depois não redefine senhas já cadastradas.
+4. Abra o endereço da aplicação; sem sessão ativa, qualquer página leva à tela de login e volta à página pedida depois da entrada. Entre com `admin` ou `consulta` usando a senha correspondente do `.env`. As contas são criadas na primeira inicialização; alterar as variáveis depois não redefine senhas já cadastradas.
 
 ## Impressoras
 
